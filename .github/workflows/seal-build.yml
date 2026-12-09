@@ -1,0 +1,81 @@
+name: seal-build
+
+# Upstream ip-address has no GitHub Actions CI (it tests on CircleCI via
+# ./coverage.sh -> `npm run test-ci`). This workflow mirrors the project's own
+# build (`npm run build` -> tsc), test (`mocha`, configured by .mocharc.yml) and
+# pack (`npm pack`, which runs the `prepack` build) on Node 20, then re-runs
+# the same suite on Node 12, the `engines.node` floor.
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'mocha --grep pattern; empty runs the full suite'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.5.1'
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test (Node 20)
+        run: |
+          echo "=== Testing with Node 20 ==="
+          node --version
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            npx mocha --grep "${{ inputs.test-filter }}"
+          else
+            npm test
+          fi
+
+      - name: Pack
+        run: |
+          npm i -g npm@10.1.0
+          npm --version
+          mkdir -p pack-output
+          npm pack --pack-destination pack-output
+          ls -l pack-output
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: pack-output/*.tgz
+          if-no-files-found: error
+
+      # TypeScript 5.x (and so ts-node, which .mocharc.yml registers) cannot
+      # load on Node 12, so the same test sources are compiled to CommonJS on
+      # Node 20 and the compiled suite is run by mocha on Node 12.
+      - name: Compile tests for Node 12
+        run: npx tsc --outDir tmp/node12 --rootDir . --target es6 --module commonjs --esModuleInterop --resolveJsonModule --skipLibCheck --strict --lib es2017 src/ip-address.ts test/*.ts
+
+      - name: Setup Node 12
+        uses: actions/setup-node@v4
+        with:
+          node-version: '12'
+          cache: npm
+
+      - name: Test (Node 12)
+        run: |
+          echo "=== Testing with Node 12 ==="
+          node --version
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            npx mocha --no-config --reporter spec --grep "${{ inputs.test-filter }}" 'tmp/node12/test/**/*-test.js'
+          else
+            npx mocha --no-config --reporter spec 'tmp/node12/test/**/*-test.js'
+          fi
